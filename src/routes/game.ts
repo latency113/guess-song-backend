@@ -86,7 +86,9 @@ const shuffle = <T,>(arr: T[]): T[] => {
   const copy = [...arr];
   for (let i = copy.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
-    [copy[i], copy[j]] = [copy[j], copy[i]];
+    const tmp = copy[i]!;
+    copy[i] = copy[j]!;
+    copy[j] = tmp;
   }
   return copy;
 };
@@ -153,7 +155,9 @@ export const gameRoutes = new Elysia({ prefix: "/api/game" })
 
         for (let i = 0; i < roundsToCreate; i++) {
           const artistKey = selectedKeys[i % selectedKeys.length];
-          const pool = eligibleArtists.get(artistKey)!;
+          if (!artistKey) continue;
+          const pool = eligibleArtists.get(artistKey);
+          if (!pool || pool.length === 0) continue;
 
           // Sort by popularity DESC and pick from top 5 hits not yet used
           const available = pool
@@ -161,6 +165,7 @@ export const gameRoutes = new Elysia({ prefix: "/api/game" })
             .sort((a, b) => (b.popularity || 0) - (a.popularity || 0));
           const topCandidates = (available.length > 0 ? available : pool).slice(0, 5);
           const correctSong = shuffle(topCandidates)[0];
+          if (!correctSong) continue;
           usedSongIds.add(correctSong.id);
 
           const distractors = shuffle(
@@ -187,6 +192,7 @@ export const gameRoutes = new Elysia({ prefix: "/api/game" })
         const selected = shuffle(songs).slice(0, roundsToCreate);
         for (let i = 0; i < selected.length; i++) {
           const correctSong = selected[i];
+          if (!correctSong) continue;
           const distractors = shuffle(
             songs.filter((s) => s.id !== correctSong.id && !areTitlesSameSong(s.title, correctSong.title))
           ).slice(0, 3);

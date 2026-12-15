@@ -46,7 +46,7 @@ async function enrichArtists() {
     }
 
     // Also include curated queries for this category to ensure full coverage
-    const curated = CATEGORY_QUERIES[cat as SongItem["category"]] || [];
+    const curated = (CATEGORY_QUERIES as Record<string, string[]>)[cat] || [];
     for (const q of curated) {
       targetArtists.add(q.replace(/\s+(thai|rock|เพลง|วง)\b/gi, "").trim());
     }
