@@ -9,19 +9,23 @@ export const leaderboardRoutes = new Elysia({ prefix: "/api/leaderboard" })
       const mode = query?.mode as string | undefined;
       const limit = query?.limit ? parseInt(query.limit as string, 10) : 25;
 
-      const records = await db.getLeaderboard(category, limit, mode);
+      const records =
+        category === "TOTAL"
+          ? await db.getTotalScoreLeaderboard(limit, mode)
+          : await db.getLeaderboard(category, limit, mode);
 
       return {
         category: category || "ALL",
         mode: mode || "ALL",
         count: records.length,
-        leaderboard: records.map((r, index) => ({
+        leaderboard: records.map((r: any, index: number) => ({
           rank: index + 1,
           id: r.id,
           userId: r.userId,
           displayName: r.displayName || r.guestName || "Player",
           username: r.username,
           category: r.category,
+          categoriesCount: r.categoriesCount,
           mode: r.mode || "disguised",
           score: r.score,
           correctCount: r.correctCount,

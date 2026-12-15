@@ -19,7 +19,7 @@ export interface GameScoreRecord {
   username?: string | null;
   displayName?: string | null;
   guestName?: string | null;
-  category: "THAI_HITS" | "THAI_INDIE_ROCK" | "GLOBAL_POP" | "GLOBAL_CLASSIC";
+  category: CategoryType;
   mode?: string | null;
   score: number;
   correctCount: number;
@@ -181,6 +181,94 @@ export const db = {
     }
   },
 
+  async getTotalScoreLeaderboard(limit: number = 25, mode?: string) {
+    try {
+      const whereClause: any = {};
+      if (mode && mode !== "ALL") whereClause.mode = mode;
+
+      const records = await prisma.gameRecord.findMany({
+        where: whereClause,
+        include: { user: true }
+      });
+
+      // Aggregate per player: best score in each category, summed across all categories played
+      const players = new Map<
+        string,
+        {
+          id: string;
+          userId: string | null;
+          username: string | null;
+          displayName: string;
+          bestByCategory: Map<string, { score: number; correct: number; rounds: number; time: number }>;
+          latestAt: Date;
+        }
+      >();
+
+      for (const r of records) {
+        const playerKey = r.userId
+          ? `user_${r.userId}`
+          : `guest_${(r.guestName || "Player").trim().toLowerCase()}`;
+
+        let entry = players.get(playerKey);
+        if (!entry) {
+          entry = {
+            id: r.id,
+            userId: r.userId,
+            username: r.user?.username || null,
+            displayName: r.user?.displayName || r.guestName || "Player",
+            bestByCategory: new Map(),
+            latestAt: r.createdAt
+          };
+          players.set(playerKey, entry);
+        }
+
+        const prev = entry.bestByCategory.get(r.category);
+        if (!prev || r.score > prev.score) {
+          entry.bestByCategory.set(r.category, {
+            score: r.score,
+            correct: r.correctCount,
+            rounds: r.totalRounds,
+            time: r.timeTakenSec
+          });
+        }
+        if (r.createdAt > entry.latestAt) entry.latestAt = r.createdAt;
+      }
+
+      const aggregated = Array.from(players.values()).map((p) => {
+        let totalScore = 0;
+        let correctCount = 0;
+        let totalRounds = 0;
+        let timeTakenSec = 0;
+        for (const v of p.bestByCategory.values()) {
+          totalScore += v.score;
+          correctCount += v.correct;
+          totalRounds += v.rounds;
+          timeTakenSec += v.time;
+        }
+        return {
+          id: p.id,
+          userId: p.userId,
+          username: p.username,
+          displayName: p.displayName,
+          category: "TOTAL",
+          categoriesCount: p.bestByCategory.size,
+          mode: mode && mode !== "ALL" ? mode : "ALL",
+          score: totalScore,
+          correctCount,
+          totalRounds,
+          timeTakenSec,
+          createdAt: p.latestAt
+        };
+      });
+
+      aggregated.sort((a, b) => b.score - a.score || a.timeTakenSec - b.timeTakenSec);
+      return aggregated.slice(0, limit);
+    } catch (e) {
+      console.error("getTotalScoreLeaderboard error:", e);
+      return [];
+    }
+  },
+
   async getUserStats(userId: string) {
     try {
       const userRecords = await prisma.gameRecord.findMany({
@@ -195,10 +283,24 @@ export const db = {
       const totalRounds = userRecords.reduce((sum, r) => sum + r.totalRounds, 0);
       const accuracy = totalRounds > 0 ? Math.round((totalCorrect / totalRounds) * 100) : 0;
 
+      // Best score per category and sum across all played categories
+      const categoryBestMap = new Map<string, number>();
+      for (const r of userRecords) {
+        const prev = categoryBestMap.get(r.category) ?? 0;
+        if (r.score > prev) categoryBestMap.set(r.category, r.score);
+      }
+      const categoryScores = Array.from(categoryBestMap.entries()).map(([category, bestScore]) => ({
+        category,
+        bestScore
+      }));
+      const combinedCategoryScore = categoryScores.reduce((sum, c) => sum + c.bestScore, 0);
+
       return {
         totalGames,
         totalScore,
         highestScore,
+        combinedCategoryScore,
+        categoryScores,
         accuracy,
         recentGames: userRecords.slice(0, 5)
       };
@@ -265,7 +367,7 @@ export const db = {
 
       const candidateList = Array.from(uniqueIncoming.values()).filter((s) => {
         // Enforce authentic Thai songs in Thai categories
-        if (s.category === "THAI_HITS" || s.category === "THAI_INDIE_ROCK") {
+        if (s.category.startsWith("THAI")) {
           return isGenuineThaiSong(s.title, s.artist);
         }
         return true;
@@ -311,7 +413,7 @@ export const db = {
         SELECT id, title, artist, category, "previewUrl", "artworkUrl", "releaseYear", popularity, "youtubeId"
         FROM "Song"
         WHERE category = ${category}::"CategoryType"
-        ORDER BY RANDOM()
+        ORDER BY (COALESCE(popularity, 0) >= 40) DESC, RANDOM()
         LIMIT ${count}
       `;
       return songs;
@@ -330,13 +432,13 @@ export const db = {
     }
   },
 
-  async getArtistGroupedSongsForGame(category: CategoryType, artistsCount: number = 60): Promise<any[]> {
+  async getArtistGroupedSongsForGame(category: CategoryType, artistsCount: number = 40): Promise<any[]> {
     try {
-      const targetCount = Math.max(artistsCount, 60);
+      const targetCount = Math.max(artistsCount, 30);
       const songs = await prisma.$queryRaw<any[]>`
         WITH parsed AS (
           SELECT 
-            id, title, artist, category, "previewUrl", "artworkUrl", "releaseYear", "youtubeId",
+            id, title, artist, category, "previewUrl", "artworkUrl", "releaseYear", popularity, "youtubeId",
             LOWER(TRIM(REGEXP_REPLACE(artist, E'\\s*(feat\\.|ft\\.|featuring|&|\\bwith\\b|\\bx\\b|\\bX\\b|และ|,|/).*$', '', 'i'))) as primary_artist
           FROM "Song"
           WHERE category = ${category}::"CategoryType"
@@ -346,12 +448,13 @@ export const db = {
           FROM parsed
           GROUP BY primary_artist
           HAVING COUNT(DISTINCT title) >= 4
-          ORDER BY RANDOM()
+          ORDER BY MAX(COALESCE(popularity, 0)) DESC, RANDOM()
           LIMIT ${targetCount}
         )
-        SELECT p.id, p.title, p.artist, p.category, p."previewUrl", p."artworkUrl", p."releaseYear", p."youtubeId"
+        SELECT p.id, p.title, p.artist, p.category, p."previewUrl", p."artworkUrl", p."releaseYear", p.popularity, p."youtubeId"
         FROM parsed p
         JOIN eligible e ON p.primary_artist = e.primary_artist
+        ORDER BY COALESCE(p.popularity, 0) DESC, RANDOM()
       `;
       return songs;
     } catch (e) {

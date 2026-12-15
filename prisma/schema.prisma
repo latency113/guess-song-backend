@@ -12,8 +12,12 @@ generator client {
 
 enum CategoryType {
   THAI_HITS
+  THAI_POP
+  THAI_ROCK
+  THAI_INDIE
   THAI_INDIE_ROCK
   GLOBAL_POP
+  GLOBAL_ROCK
   GLOBAL_CLASSIC
 }
 
@@ -43,6 +47,7 @@ model Song {
   createdAt   DateTime     @default(now())
 
   @@index([category])
+  @@index([category, popularity(sort: Desc)])
 }
 
 model GameRecord {
