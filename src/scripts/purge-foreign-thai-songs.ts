@@ -7,8 +7,8 @@ async function purgeForeignSongs() {
   console.log("=================================================");
 
   const thaiSongs = await db.prisma.song.findMany({
-    where: { category: { in: ["THAI_HITS", "THAI_INDIE_ROCK"] } },
-    select: { id: true, title: true, artist: true, category: true }
+    where: { categories: { hasSome: ["THAI_HITS", "THAI_INDIE_ROCK"] } },
+    select: { id: true, title: true, artist: true, categories: true }
   });
 
   console.log(`Found ${thaiSongs.length} songs in THAI_HITS & THAI_INDIE_ROCK.`);
@@ -31,7 +31,7 @@ async function purgeForeignSongs() {
 
   console.log("\nSample of purged foreign songs:");
   invalidSongs.slice(0, 25).forEach((s, idx) => {
-    console.log(`  ${idx + 1}. [${s.category}] "${s.title}" - ${s.artist}`);
+    console.log(`  ${idx + 1}. [${s.categories.join(",")}] "${s.title}" - ${s.artist}`);
   });
 
   console.log("\n=================================================");

@@ -269,7 +269,7 @@ export async function getSongsForCategory(category: SongItem["category"]): Promi
       id: s.id,
       title: s.title,
       artist: s.artist,
-      category: s.category as SongItem["category"],
+      category: (s.categories?.[0] || category) as SongItem["category"],
       previewUrl: s.previewUrl,
       artworkUrl: s.artworkUrl || undefined,
       releaseYear: s.releaseYear || undefined,

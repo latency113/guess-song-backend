@@ -35,19 +35,18 @@ model User {
 }
 
 model Song {
-  id          String       @id @default(cuid())
+  id          String         @id @default(cuid())
   title       String
   artist      String
-  category    CategoryType
-  previewUrl  String       // 30s high-quality preview stream URL
+  categories  CategoryType[]
+  previewUrl  String         // 30s high-quality preview stream URL
   artworkUrl  String?
   releaseYear Int?
-  popularity  Int?         @default(0)
+  popularity  Int?           @default(0)
   youtubeId   String?
-  createdAt   DateTime     @default(now())
+  createdAt   DateTime       @default(now())
 
-  @@index([category])
-  @@index([category, popularity(sort: Desc)])
+  @@index([popularity(sort: Desc)])
 }
 
 model GameRecord {

@@ -22,7 +22,7 @@ async function enrichArtists() {
     const lowSongArtists = await db.prisma.$queryRaw<Array<{ artist: string; count: number }>>`
       SELECT artist, CAST(COUNT(DISTINCT title) AS INTEGER) as count
       FROM "Song"
-      WHERE category = ${cat}::"CategoryType"
+      WHERE ${cat}::"CategoryType" = ANY(categories)
       GROUP BY artist
       HAVING COUNT(DISTINCT title) < 4
       ORDER BY count DESC, artist ASC

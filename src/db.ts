@@ -355,7 +355,6 @@ export const db = {
     if (!songs || songs.length === 0) return 0;
 
     try {
-      // Filter out duplicate songs within the incoming batch
       const uniqueIncoming = new Map<string, (typeof songs)[0]>();
       for (const s of songs) {
         if (!s.previewUrl || !s.title || !s.artist) continue;
@@ -365,41 +364,62 @@ export const db = {
         }
       }
 
-      const candidateList = Array.from(uniqueIncoming.values()).filter((s) => {
-        // Enforce authentic Thai songs in Thai categories
-        if (s.category.startsWith("THAI")) {
-          return isGenuineThaiSong(s.title, s.artist);
-        }
-        return true;
-      });
+      const candidateList = Array.from(uniqueIncoming.values()).filter((s) =>
+        s.category.startsWith("THAI") ? isGenuineThaiSong(s.title, s.artist) : true
+      );
       if (candidateList.length === 0) return 0;
 
-      // Find existing songs by previewUrl
       const existingSongs = await prisma.song.findMany({
-        where: {
-          previewUrl: { in: candidateList.map((s) => s.previewUrl) }
-        },
-        select: { previewUrl: true }
+        where: { previewUrl: { in: candidateList.map((s) => s.previewUrl) } },
+        select: { id: true, previewUrl: true, categories: true, popularity: true }
       });
-      const existingSet = new Set(existingSongs.map((s) => s.previewUrl));
+      const existingByUrl = new Map(existingSongs.map((s) => [s.previewUrl, s]));
 
-      const toInsert = candidateList
-        .filter((s) => !existingSet.has(s.previewUrl))
-        .map((s) => ({
-          title: s.title.trim(),
-          artist: s.artist.trim(),
-          category: s.category,
-          previewUrl: s.previewUrl,
-          artworkUrl: s.artworkUrl || null,
-          releaseYear: s.releaseYear || null,
-          popularity: s.popularity || 0
-        }));
+      // Append new category tag to existing songs if missing
+      const updates: Promise<any>[] = [];
+      const toInsert: Array<{
+        title: string;
+        artist: string;
+        categories: CategoryType[];
+        previewUrl: string;
+        artworkUrl: string | null;
+        releaseYear: number | null;
+        popularity: number;
+      }> = [];
 
+      for (const s of candidateList) {
+        const existing = existingByUrl.get(s.previewUrl);
+        if (existing) {
+          const needsCat = !existing.categories.includes(s.category);
+          const higherPop = (s.popularity || 0) > (existing.popularity || 0);
+          if (needsCat || higherPop) {
+            updates.push(
+              prisma.song.update({
+                where: { id: existing.id },
+                data: {
+                  ...(needsCat ? { categories: { push: s.category } } : {}),
+                  ...(higherPop ? { popularity: s.popularity } : {})
+                }
+              })
+            );
+          }
+        } else {
+          toInsert.push({
+            title: s.title.trim(),
+            artist: s.artist.trim(),
+            categories: [s.category],
+            previewUrl: s.previewUrl,
+            artworkUrl: s.artworkUrl || null,
+            releaseYear: s.releaseYear || null,
+            popularity: s.popularity || 0
+          });
+        }
+      }
+
+      if (updates.length > 0) await Promise.all(updates);
       if (toInsert.length === 0) return 0;
 
-      const result = await prisma.song.createMany({
-        data: toInsert
-      });
+      const result = await prisma.song.createMany({ data: toInsert });
       return result.count;
     } catch (e) {
       console.error("saveSongs error:", e);
@@ -409,19 +429,18 @@ export const db = {
 
   async getRandomSongs(category: CategoryType, count: number = 30): Promise<any[]> {
     try {
-      const songs = await prisma.$queryRaw<any[]>`
-        SELECT id, title, artist, category, "previewUrl", "artworkUrl", "releaseYear", popularity, "youtubeId"
+      return await prisma.$queryRaw<any[]>`
+        SELECT id, title, artist, categories, "previewUrl", "artworkUrl", "releaseYear", popularity, "youtubeId"
         FROM "Song"
-        WHERE category = ${category}::"CategoryType"
+        WHERE ${category}::"CategoryType" = ANY(categories)
         ORDER BY (COALESCE(popularity, 0) >= 40) DESC, RANDOM()
         LIMIT ${count}
       `;
-      return songs;
     } catch (e) {
       console.error("getRandomSongs raw query error, falling back:", e);
       try {
         const allCategorySongs = await prisma.song.findMany({
-          where: { category },
+          where: { categories: { has: category } },
           take: Math.max(count * 3, 60)
         });
         return allCategorySongs.sort(() => 0.5 - Math.random()).slice(0, count);
@@ -435,13 +454,13 @@ export const db = {
   async getArtistGroupedSongsForGame(category: CategoryType, artistsCount: number = 40): Promise<any[]> {
     try {
       const targetCount = Math.max(artistsCount, 30);
-      const songs = await prisma.$queryRaw<any[]>`
+      return await prisma.$queryRaw<any[]>`
         WITH parsed AS (
           SELECT 
-            id, title, artist, category, "previewUrl", "artworkUrl", "releaseYear", popularity, "youtubeId",
+            id, title, artist, categories, "previewUrl", "artworkUrl", "releaseYear", popularity, "youtubeId",
             LOWER(TRIM(REGEXP_REPLACE(artist, E'\\s*(feat\\.|ft\\.|featuring|&|\\bwith\\b|\\bx\\b|\\bX\\b|และ|,|/).*$', '', 'i'))) as primary_artist
           FROM "Song"
-          WHERE category = ${category}::"CategoryType"
+          WHERE ${category}::"CategoryType" = ANY(categories)
         ),
         eligible AS (
           SELECT primary_artist
@@ -451,12 +470,11 @@ export const db = {
           ORDER BY MAX(COALESCE(popularity, 0)) DESC, RANDOM()
           LIMIT ${targetCount}
         )
-        SELECT p.id, p.title, p.artist, p.category, p."previewUrl", p."artworkUrl", p."releaseYear", p.popularity, p."youtubeId"
+        SELECT p.id, p.title, p.artist, p.categories, p."previewUrl", p."artworkUrl", p."releaseYear", p.popularity, p."youtubeId"
         FROM parsed p
         JOIN eligible e ON p.primary_artist = e.primary_artist
         ORDER BY COALESCE(p.popularity, 0) DESC, RANDOM()
       `;
-      return songs;
     } catch (e) {
       console.error("getArtistGroupedSongsForGame error:", e);
       return [];
@@ -465,13 +483,14 @@ export const db = {
 
   async getSongStats(): Promise<Record<string, number>> {
     try {
-      const counts = await prisma.song.groupBy({
-        by: ["category"],
-        _count: { id: true }
-      });
+      const counts = await prisma.$queryRaw<Array<{ category: string; count: number }>>`
+        SELECT unnest(categories)::text as category, COUNT(*)::int as count
+        FROM "Song"
+        GROUP BY 1
+      `;
       const result: Record<string, number> = {};
       for (const c of counts) {
-        result[c.category] = c._count.id;
+        result[c.category] = Number(c.count);
       }
       return result;
     } catch (e) {
