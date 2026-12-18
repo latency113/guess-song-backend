@@ -2,7 +2,7 @@ import { Elysia, t } from "elysia";
 import { db } from "../db";
 import type { GameScoreRecord } from "../db";
 import type { SongItem, GameCategory } from "../services/itunes";
-import { getSongsForCategory, CATEGORY_QUERIES } from "../services/itunes";
+import { getSongsForCategory, fetchSongsByQuery, CATEGORY_QUERIES } from "../services/itunes";
 
 export interface GameRoundQuestion {
   roundIndex: number;
@@ -95,15 +95,35 @@ const shuffle = <T,>(arr: T[]): T[] => {
 
 export const gameRoutes = new Elysia({ prefix: "/api/game" })
   .get("/categories", () => ({ categories: CATEGORIES }))
+  .get(
+    "/artists",
+    async ({ query }) => {
+      const q = (query?.q as string | undefined) || undefined;
+      const artists = await db.getEligibleArtists(q, 80);
+      return { artists };
+    },
+    {
+      query: t.Optional(t.Object({ q: t.Optional(t.String()) }))
+    }
+  )
   .post(
     "/create-session",
     async ({ body, set }: any) => {
       const validCategory = (body.category as GameCategory) || "THAI_HITS";
+      const targetArtist = (body.artist as string | undefined)?.trim();
       const roundsToCreate = Math.min(body.roundsCount || 10, 30);
 
-      let songs: SongItem[] = await db.getArtistGroupedSongsForGame(validCategory as any, Math.max(roundsToCreate * 2, 30));
-      if (!songs || songs.length < 4) {
-        songs = await getSongsForCategory(validCategory);
+      let songs: SongItem[] = [];
+      if (targetArtist) {
+        songs = await db.getSongsByArtist(targetArtist, 50);
+        if (songs.length < 4) {
+          songs = await fetchSongsByQuery(targetArtist, validCategory, validCategory.startsWith("THAI") ? "th" : "us", 15);
+        }
+      } else {
+        songs = await db.getArtistGroupedSongsForGame(validCategory as any, Math.max(roundsToCreate * 2, 30));
+        if (!songs || songs.length < 4) {
+          songs = await getSongsForCategory(validCategory);
+        }
       }
 
       if (!songs || songs.length < 4) {
@@ -223,7 +243,8 @@ export const gameRoutes = new Elysia({ prefix: "/api/game" })
     {
       body: t.Object({
         category: t.String(),
-        roundsCount: t.Optional(t.Number())
+        roundsCount: t.Optional(t.Number()),
+        artist: t.Optional(t.String())
       })
     }
   )

@@ -481,6 +481,60 @@ export const db = {
     }
   },
 
+  async getEligibleArtists(query?: string, limit: number = 60): Promise<Array<{ name: string; songCount: number; artworkUrl?: string; category: string }>> {
+    try {
+      const qFilter = query?.trim() ? `%${query.trim()}%` : null;
+      const rows = await prisma.$queryRaw<Array<{ name: string; songCount: number; artworkUrl: string | null; category: string }>>`
+        WITH parsed AS (
+          SELECT
+            TRIM(REGEXP_REPLACE(artist, E'\\s*(feat\\.|ft\\.|featuring|&|\\bwith\\b|\\bx\\b|\\bX\\b|และ|,|/).*$', '', 'i')) as clean_artist,
+            title,
+            "artworkUrl",
+            categories[1]::text as primary_cat,
+            COALESCE(popularity, 0) as pop
+          FROM "Song"
+        )
+        SELECT
+          MIN(clean_artist) as name,
+          COUNT(DISTINCT title)::int as "songCount",
+          MAX("artworkUrl") as "artworkUrl",
+          MAX(primary_cat) as category
+        FROM parsed
+        WHERE LENGTH(clean_artist) >= 2
+          AND (${qFilter}::text IS NULL OR clean_artist ILIKE ${qFilter})
+        GROUP BY LOWER(clean_artist)
+        HAVING COUNT(DISTINCT title) >= 4
+        ORDER BY MAX(pop) DESC, COUNT(DISTINCT title) DESC
+        LIMIT ${limit}
+      `;
+      return rows.map((r) => ({
+        name: r.name,
+        songCount: Number(r.songCount),
+        artworkUrl: r.artworkUrl || undefined,
+        category: r.category || "THAI_HITS"
+      }));
+    } catch (e) {
+      console.error("getEligibleArtists error:", e);
+      return [];
+    }
+  },
+
+  async getSongsByArtist(artistName: string, limit: number = 40): Promise<any[]> {
+    try {
+      const trimmed = artistName.trim().toLowerCase();
+      return await prisma.$queryRaw<any[]>`
+        SELECT id, title, artist, categories, "previewUrl", "artworkUrl", "releaseYear", popularity, "youtubeId"
+        FROM "Song"
+        WHERE LOWER(TRIM(REGEXP_REPLACE(artist, E'\\s*(feat\\.|ft\\.|featuring|&|\\bwith\\b|\\bx\\b|\\bX\\b|และ|,|/).*$', '', 'i'))) = ${trimmed}
+        ORDER BY COALESCE(popularity, 0) DESC, RANDOM()
+        LIMIT ${limit}
+      `;
+    } catch (e) {
+      console.error("getSongsByArtist error:", e);
+      return [];
+    }
+  },
+
   async getSongStats(): Promise<Record<string, number>> {
     try {
       const counts = await prisma.$queryRaw<Array<{ category: string; count: number }>>`
